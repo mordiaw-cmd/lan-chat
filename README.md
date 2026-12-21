@@ -136,6 +136,40 @@ La personne retrouve l'accès aux canaux (la clé lui est re-partagée), mais pa
 - Notifications du système et sons, niveau réglable (tout, ce qui me concerne, rien)
 - Thème clair / sombre / automatique, six couleurs de barre latérale, densité confortable ou compacte, version mobile complète
 
+## Utiliser LAN Chat depuis Claude (MCP)
+
+`mcp/lanchat-mcp.mjs` est un serveur [MCP](https://modelcontextprotocol.io) : branché à Claude (Claude Code, l'application Claude…), il lui permet de lire les conversations et d'envoyer des messages **en ton nom**, comme il le fait avec Slack.
+
+Il tourne **sur ton poste**, avec **ton** compte : chacun branche le sien à son propre Claude. Il se connecte comme le navigateur (ton mot de passe ne part jamais au serveur), ouvre ta clé privée en local et chiffre / déchiffre avec le même code que l'application (`public/js/lib/e2e.js`). Le serveur ne voit toujours que du chiffré. Rien à installer ni à changer côté serveur.
+
+Outils : `whoami`, `list_channels`, `list_users`, `read_messages`, `read_thread`, `search_messages`, `send_message` (canal, personne ou fil ; Markdown et @mentions).
+
+**Installation (macOS, 2 minutes)** — Node.js 20 ou plus récent :
+
+1. Récupérer le dépôt : `git clone https://github.com/yuri2397/lan-chat.git ~/lan-chat`
+2. Ranger ton mot de passe LAN Chat dans le trousseau (la commande le demande, il n'apparaît nulle part) :
+   ```bash
+   security add-generic-password -s lanchat -a TON_PSEUDO -w
+   ```
+3. Brancher le MCP à Claude Code :
+   ```bash
+   claude mcp add lanchat --scope user \
+     -e LANCHAT_URL=https://chat.digita.sn -e LANCHAT_USER=TON_PSEUDO -e LANCHAT_KEYCHAIN_SERVICE=lanchat \
+     -- node ~/lan-chat/mcp/lanchat-mcp.mjs
+   ```
+   Pour l'application Claude Desktop, même chose dans `claude_desktop_config.json` (`mcpServers.lanchat` : `command` `node`, `args` le chemin du fichier, `env` les trois variables).
+4. Demander à Claude : « Envoie sur LAN Chat à @awa : … ».
+
+| Variable | |
+|---|---|
+| `LANCHAT_URL` | adresse du chat |
+| `LANCHAT_USER` | ton pseudo |
+| `LANCHAT_KEYCHAIN_SERVICE` | entrée du trousseau macOS (compte = ton pseudo) |
+| `LANCHAT_PASSWORD` | à défaut (Linux, Windows), le mot de passe en clair : à réserver à un poste sûr |
+| `LANCHAT_INSECURE=1` | accepter le certificat auto-signé du mode bureau |
+
+Bon à savoir : Claude écrit **en ton nom** ; le MCP lui demande de te faire valider texte et destinataire avant chaque envoi. La clé d'un canal arrive comme dans le navigateur : si tu n'as jamais ouvert un canal, ouvre-le une fois dans l'application pendant qu'un membre est connecté.
+
 ## Architecture
 
 ```
@@ -157,7 +191,8 @@ public/
   js/ui/             composants : barre latérale, messages, saisie, panneau, menus, profils, réglages…
   js/views/          conversation affichée, vues transverses (fils, activité, plus tard, recherche…)
   js/rtc/            appels audio, appels de groupe, partage d'écran (WebRTC)
-test/api.test.js     tests de l'API (node:test)
+mcp/lanchat-mcp.mjs  serveur MCP : Claude (ou un autre assistant) lit et écrit en ton nom, chiffré de bout en bout
+test/                tests de l'API et du MCP (node:test)
 ```
 
 Tout l'état vit en mémoire côté serveur (rapide pour une petite équipe) et chaque changement est écrit aussitôt dans la base. Le navigateur charge des **modules natifs**, sans compilation : le serveur ajoute à `index.html` une *import map* qui donne à chaque module son empreinte, puis sert modules, styles et polices compressés (brotli) avec un cache permanent. Un rechargement ne télécharge que `index.html`.
@@ -169,7 +204,7 @@ Le design est décrit dans [docs/DESIGN.md](docs/DESIGN.md).
 ```bash
 node server.js                       # démarrer (SQLite dans data/)
 LANCHAT_HTTP=1 PORT=3000 node server.js   # en HTTP : http://localhost:3000 reste un contexte sécurisé
-npm test                             # tests de l'API, sur un serveur jetable
+npm test                             # tests de l'API et du MCP, sur un serveur jetable
 ```
 
 Aucune étape de compilation : modifier un fichier de `public/` et recharger la page suffit.
