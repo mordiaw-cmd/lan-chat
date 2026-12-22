@@ -92,7 +92,7 @@ test('MCP : poignée de main et liste des outils', async () => {
   assert.equal(init.result.serverInfo.name, 'lanchat');
   awa.notify('notifications/initialized');
   const names = (await awa.rpc('tools/list')).result.tools.map(t => t.name);
-  for (const n of ['whoami', 'list_channels', 'list_users', 'read_messages', 'read_thread', 'search_messages', 'send_message']) assert.ok(names.includes(n), n);
+  for (const n of ['whoami', 'list_channels', 'list_users', 'read_messages', 'read_thread', 'search_messages', 'send_message', 'send_file', 'download_file']) assert.ok(names.includes(n), n);
   assert.equal((await awa.tool('whoami')).me, 'awa');
 });
 
@@ -140,6 +140,47 @@ test('MCP : lit ce que le navigateur écrit (canal, fil, recherche)', async () =
   const found = await awa.tool('search_messages', { query: 'BIEN REÇU' });
   assert.equal(found.results.length, 1);
   assert.equal(found.results[0].conversation, '#general');
+});
+
+test('MCP : fichier envoyé lisible dans le navigateur, fichier du navigateur enregistré par le MCP', async () => {
+  // MCP -> navigateur
+  const src = path.join(DATA, 'compte-rendu.txt');
+  fs.writeFileSync(src, 'Compte rendu : tout est prêt ✅');
+  const r = await awa.tool('send_file', { channel: 'general', path: src, text: 'Le CR pour @moussa' });
+  assert.equal(r.sent, true);
+  assert.equal(r.file, 'compte-rendu.txt');
+  const m = await lastMessage('moussa', 'general');
+  assert.deepEqual(m.mentions, ['moussa']);
+  const key = await channelKey('moussa', 'general');
+  const p = await E2E.decryptPayload(key, m.enc, 'general');
+  assert.equal(p.text, 'Le CR pour @moussa');
+  assert.equal(p.file.name, 'compte-rendu.txt');
+  assert.equal(p.file.type, 'text/plain');
+  const raw = await (await fetch(`${BASE}/files/${m.file.id}`, { headers: { Authorization: 'Bearer ' + people.moussa.token } })).arrayBuffer();
+  assert.notEqual(Buffer.from(raw).toString(), 'Compte rendu : tout est prêt ✅', 'le serveur ne stocke que du chiffré');
+  assert.equal(Buffer.from(await E2E.decryptFile(key, p.file.iv, raw, 'general')).toString(), 'Compte rendu : tout est prêt ✅');
+  const { messages } = await awa.tool('read_messages', { channel: 'general', limit: 1 });
+  assert.equal(messages[0].text, 'Le CR pour @moussa [fichier : compte-rendu.txt]');
+
+  // navigateur -> MCP (comme composer.js : fichier chiffré, envoyé, puis annoncé par un message chiffré)
+  const ch = '@awa|moussa';
+  const dm = await E2E.dmKey(people.moussa.priv, people.awa.pub, ch);
+  const bytes = new Uint8Array([0, 1, 2, 250, 255]);
+  const encrypted = await E2E.encryptFile(dm, bytes, ch);
+  const up = await fetch(BASE + '/api/upload', { method: 'POST', headers: { Authorization: 'Bearer ' + people.moussa.token, 'Content-Type': 'application/octet-stream' }, body: encrypted.data });
+  const { fileId } = await up.json();
+  const enc = await E2E.encryptPayload(dm, { text: '', file: { name: 'photo.png', type: 'image/png', size: bytes.length, iv: encrypted.iv } }, ch);
+  const sent = await call('POST', '/api/messages', { token: people.moussa.token, body: { channel: ch, enc, fileId } });
+  const dir = path.join(DATA, 'recus');
+  const d1 = await awa.tool('download_file', { message_id: sent.data.id, directory: dir });
+  assert.equal(d1.saved, path.join(dir, 'photo.png'));
+  assert.equal(d1.from, 'moussa');
+  assert.deepEqual([...fs.readFileSync(d1.saved)], [...bytes]);
+  const d2 = await awa.tool('download_file', { message_id: sent.data.id, directory: dir });
+  assert.equal(d2.saved, path.join(dir, 'photo (1).png'), 'jamais d’écrasement');
+
+  assert.match((await awa.tool('send_file', { channel: 'general', path: path.join(DATA, 'absent.pdf') })).error, /introuvable/);
+  assert.match((await awa.tool('download_file', { message_id: rootId })).error, /pas de fichier/);
 });
 
 test('MCP : erreurs claires (canal inconnu, mauvais mot de passe)', async () => {

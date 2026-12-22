@@ -142,7 +142,7 @@ La personne retrouve l'accès aux canaux (la clé lui est re-partagée), mais pa
 
 Il tourne **sur ton poste**, avec **ton** compte : chacun branche le sien à son propre Claude. Il se connecte comme le navigateur (ton mot de passe ne part jamais au serveur), ouvre ta clé privée en local et chiffre / déchiffre avec le même code que l'application (`public/js/lib/e2e.js`). Le serveur ne voit toujours que du chiffré. Rien à installer ni à changer côté serveur.
 
-Outils : `whoami`, `list_channels`, `list_users`, `read_messages`, `read_thread`, `search_messages`, `send_message` (canal, personne ou fil ; Markdown et @mentions).
+Outils : `whoami`, `list_channels`, `list_users`, `read_messages`, `read_thread`, `search_messages`, `send_message` (canal, personne ou fil ; Markdown et @mentions), `send_file` (un fichier de ton poste, chiffré, 500 Mo max, avec un texte facultatif) et `download_file` (enregistre déchiffré, par défaut dans `~/Downloads`, le fichier joint à un message).
 
 **Installation (macOS, 2 minutes)** — Node.js 20 ou plus récent :
 

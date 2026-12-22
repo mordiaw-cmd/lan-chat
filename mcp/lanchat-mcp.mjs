@@ -15,6 +15,9 @@
 //
 // Aucune dépendance : Node.js 20 ou plus récent.
 import { execFileSync } from 'node:child_process';
+import { readFile, writeFile, stat, mkdir } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import nodePath from 'node:path';
 import { createInterface } from 'node:readline';
 
 globalThis.window ??= globalThis; // e2e.js est écrit pour le navigateur (window.crypto, btoa, atob)
@@ -204,6 +207,38 @@ function mentionsIn(text, dir) {
   return [...out];
 }
 
+// ---------- Fichiers ----------
+const MAX_UPLOAD = 500 * 1024 * 1024;
+const MIME = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml',
+  '.pdf': 'application/pdf', '.txt': 'text/plain', '.md': 'text/markdown', '.csv': 'text/csv', '.json': 'application/json',
+  '.html': 'text/html', '.zip': 'application/zip', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mp3': 'audio/mpeg',
+  '.doc': 'application/msword', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ppt': 'application/vnd.ms-powerpoint', '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+};
+const expand = p => nodePath.resolve(String(p || '').replace(/^~(?=$|\/)/, homedir()));
+
+async function uploadEncrypted(blob, retry = true) {
+  await login();
+  const res = await fetch(BASE + '/api/upload', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + session.token, 'Content-Type': 'application/octet-stream' }, body: blob,
+  });
+  if (res.status === 401 && retry) { session = null; return uploadEncrypted(blob, false); }
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.error || 'Échec de l’envoi du fichier : HTTP ' + res.status);
+  return data.fileId;
+}
+
+// Nom libre dans le dossier : « rapport.pdf », puis « rapport (1).pdf »…
+async function freeName(dir, name) {
+  const { name: base, ext } = nodePath.parse(name);
+  for (let i = 0; ; i++) {
+    const p = nodePath.join(dir, i ? `${base} (${i})${ext}` : name);
+    try { await stat(p); } catch { return p; }
+  }
+}
+
 // ---------- Outils ----------
 const target = {
   channel: { type: 'string', description: 'Canal, ex. « general » ou « #general »' },
@@ -311,6 +346,71 @@ const tools = {
       if (args.thread_id) { body.parent = Number(args.thread_id); if (args.also_to_channel) body.broadcast = true; }
       const m = await http('POST', '/api/messages', { body });
       return { sent: true, id: m.id, conversation: label(ch), ...(m.parent ? { thread_of: m.parent } : {}) };
+    },
+  },
+  send_file: {
+    description: 'Envoie un fichier de ton poste en ton nom (chiffré de bout en bout, 500 Mo max) dans un canal, une conversation privée ou un fil, avec un texte facultatif.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...target,
+        path: { type: 'string', description: 'Chemin du fichier sur ce poste (absolu ou ~/…)' },
+        name: { type: 'string', description: 'Nom affiché (défaut : nom du fichier)' },
+        text: { type: 'string', description: 'Texte accompagnant le fichier' },
+        thread_id: { type: 'number', description: 'Envoyer dans le fil de ce message' },
+      },
+      required: ['path'],
+    },
+    run: async args => {
+      const file = expand(args.path);
+      const info = await stat(file).catch(() => null);
+      if (!info || !info.isFile()) throw new Error('Fichier introuvable : ' + file);
+      if (info.size > MAX_UPLOAD) throw new Error('Fichier trop gros (500 Mo max).');
+      const ch = await resolve(args);
+      const key = await keyFor(ch);
+      if (!key) throw new Error(isDm(ch) ? 'Impossible d’écrire à cette personne.' : 'La clé de chiffrement de ce canal ne t’a pas encore été transmise : ouvre-le une fois dans l’application pendant qu’un membre est connecté, puis réessaie.');
+      const name = nodePath.basename(String(args.name || '').trim() || file);
+      const type = MIME[nodePath.extname(name).toLowerCase()] || 'application/octet-stream';
+      const encrypted = await E2E.encryptFile(key, await readFile(file), ch);
+      const fileId = await uploadEncrypted(encrypted.data);
+      const text = String(args.text || '');
+      const enc = await E2E.encryptPayload(key, { text, file: { name, type, size: info.size, iv: encrypted.iv } }, ch);
+      const body = { channel: ch, enc, fileId, mentions: mentionsIn(text, await directory()) };
+      if (args.thread_id) body.parent = Number(args.thread_id);
+      const m = await http('POST', '/api/messages', { body });
+      return { sent: true, id: m.id, conversation: label(ch), file: name, size: info.size };
+    },
+  },
+  download_file: {
+    description: 'Enregistre sur ce poste (déchiffré) le fichier joint à un message. L’id du message est donné par read_messages, read_thread ou search_messages.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        message_id: { type: 'number' },
+        directory: { type: 'string', description: 'Dossier de destination (défaut ~/Downloads)' },
+      },
+      required: ['message_id'],
+    },
+    run: async ({ message_id, directory: dir }) => {
+      await directory();
+      const m = (await http('GET', '/api/all')).messages.find(x => x.id === Number(message_id));
+      if (!m) throw new Error('Message introuvable (ou trop ancien) : ' + message_id);
+      if (!m.file) throw new Error('Ce message n’a pas de fichier joint.');
+      let meta = {};
+      if (m.enc) {
+        const key = await keyFor(m.channel);
+        if (!key) throw new Error('Clé de chiffrement indisponible pour cette conversation.');
+        meta = (await E2E.decryptPayload(key, m.enc, m.channel)).file || {};
+      }
+      const res = await fetch(`${BASE}/files/${m.file.id}`, { headers: { Authorization: 'Bearer ' + session.token } });
+      if (!res.ok) throw new Error('Fichier introuvable sur le serveur.');
+      let bytes = new Uint8Array(await res.arrayBuffer());
+      if (m.enc && meta.iv) bytes = await E2E.decryptFile(await keyFor(m.channel), meta.iv, bytes, m.channel);
+      const dest = expand(dir || '~/Downloads');
+      await mkdir(dest, { recursive: true });
+      const out = await freeName(dest, nodePath.basename(meta.name || m.file.name || `fichier-${m.id}`));
+      await writeFile(out, bytes);
+      return { saved: out, size: bytes.length, from: m.user, conversation: label(m.channel) };
     },
   },
 };
